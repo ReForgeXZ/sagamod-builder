@@ -1,0 +1,238 @@
+# SAGAMOD_CLOUD_APK_BUILDER_V3
+name: SagaMOD Cloud APK Builder
+
+on:
+  push:
+    paths:
+      - 'builds/**/project.zip'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare & Compile APK / AAB
+        id: build_step
+        run: |
+          set -e
+          ZIP_PATH=$(find builds -name 'project.zip' | head -n 1)
+          if [ -z "$ZIP_PATH" ]; then
+            echo "No project.zip found"
+            exit 1
+          fi
+          BUILD_DIR=$(dirname "$ZIP_PATH")
+          BUILD_ID=$(basename "$BUILD_DIR")
+          echo "build_id=$BUILD_ID" >> $GITHUB_OUTPUT
+          echo "build_dir=$BUILD_DIR" >> $GITHUB_OUTPUT
+
+          mkdir -p extracted android_proj/app/src/main/assets android_proj/app/src/main/res/values android_proj/app/src/main/res/mipmap-xxxhdpi
+          unzip -q "$ZIP_PATH" -d extracted
+
+          cat << 'BUILDER_EOF' > builder.js
+          const fs = require('fs');
+          const path = require('path');
+          function findFile(dir, name) {
+            if (!fs.existsSync(dir)) return null;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) { const r = findFile(full, name); if (r) return r; }
+              else if (entry.name.toLowerCase() === name.toLowerCase()) return full;
+            }
+            return null;
+          }
+          function findDir(dir, name) {
+            if (!fs.existsSync(dir)) return null;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                if (entry.name === name) return full;
+                const r = findDir(full, name); if (r) return r;
+              }
+            }
+            return null;
+          }
+          const cfgPath = findFile('extracted', 'sagamod-config.json');
+          let cfg = { appName: 'SagaMOD App', packageId: 'com.sagamod.app', versionName: '1.0.0', versionCode: 1, orientation: 'portrait', sourceType: 'upload', websiteUrl: 'https://sagamod.vercel.app', blockScreenshots: false, permissions: {} };
+          if (cfgPath) {
+            try { cfg = { ...cfg, ...JSON.parse(fs.readFileSync(cfgPath, 'utf8')) }; } catch {}
+          }
+          const manifestPath = findFile('extracted', 'AndroidManifest.xml');
+          if (manifestPath) {
+            const m = fs.readFileSync(manifestPath, 'utf8');
+            const pkgMatch = m.match(/package="([^"]+)"/);
+            if (pkgMatch) cfg.packageId = pkgMatch[1];
+          }
+          const safePkg = String(cfg.packageId || 'com.sagamod.app').replace(/[^a-zA-Z0-9._]/g, '');
+          const appName = String(cfg.appName || 'SagaMOD App').replace(/[<>&"']/g, '');
+          const verName = String(cfg.versionName || '1.0.0');
+          const verCode = Math.max(1, parseInt(String(cfg.versionCode || '1'), 10) || 1);
+          const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'sagamod-app';
+          fs.writeFileSync('meta.env', 'APP_SLUG=' + slug + '\nVER_NAME=' + verName + '\nPKG_ID=' + safePkg + '\n');
+
+          const assetsSrc = findDir('extracted', 'assets');
+          if (assetsSrc) {
+            fs.cpSync(assetsSrc, 'android_proj/app/src/main/assets', { recursive: true });
+          } else {
+            const idx = findFile('extracted', 'index.html');
+            if (idx) fs.copyFileSync(idx, 'android_proj/app/src/main/assets/index.html');
+          }
+          const iconSrc = findFile('extracted', 'ic_launcher.png');
+          if (iconSrc) fs.copyFileSync(iconSrc, 'android_proj/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png');
+
+          const permMap = {
+            INTERNET: 'android.permission.INTERNET',
+            ACCESS_NETWORK_STATE: 'android.permission.ACCESS_NETWORK_STATE',
+            CAMERA: 'android.permission.CAMERA',
+            RECORD_AUDIO: 'android.permission.RECORD_AUDIO',
+            ACCESS_FINE_LOCATION: 'android.permission.ACCESS_FINE_LOCATION',
+            ACCESS_COARSE_LOCATION: 'android.permission.ACCESS_COARSE_LOCATION',
+            READ_EXTERNAL_STORAGE: 'android.permission.READ_EXTERNAL_STORAGE',
+            WRITE_EXTERNAL_STORAGE: 'android.permission.WRITE_EXTERNAL_STORAGE',
+            POST_NOTIFICATIONS: 'android.permission.POST_NOTIFICATIONS',
+            VIBRATE: 'android.permission.VIBRATE',
+            WAKE_LOCK: 'android.permission.WAKE_LOCK'
+          };
+          const permSet = new Set(['android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE']);
+          if (cfg.permissions && typeof cfg.permissions === 'object') {
+            for (const [k, v] of Object.entries(cfg.permissions)) {
+              if (v && permMap[k]) permSet.add(permMap[k]);
+            }
+          }
+          const permXml = Array.from(permSet).map(p => '    <uses-permission android:name="' + p + '" />').join('\n');
+          const orientAttr = cfg.orientation === 'landscape' ? 'landscape' : cfg.orientation === 'sensor' ? 'fullSensor' : 'portrait';
+          const iconAttr = iconSrc ? 'android:icon="@mipmap/ic_launcher"' : '';
+
+          const manifestXml = '<?xml version="1.0" encoding="utf-8"?>\n' +
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n' +
+            permXml + '\n' +
+            '    <application android:label="' + appName + '" ' + iconAttr + ' android:usesCleartextTraffic="true" android:hardwareAccelerated="true" android:theme="@style/Theme.AppCompat.NoActionBar">\n' +
+            '        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="' + orientAttr + '" android:configChanges="orientation|screenSize|keyboardHidden">\n' +
+            '            <intent-filter>\n' +
+            '                <action android:name="android.intent.action.MAIN" />\n' +
+            '                <category android:name="android.intent.category.LAUNCHER" />\n' +
+            '            </intent-filter>\n' +
+            '        </activity>\n' +
+            '    </application>\n' +
+            '</manifest>';
+          fs.writeFileSync('android_proj/app/src/main/AndroidManifest.xml', manifestXml);
+
+          const pkgDir = path.join('android_proj/app/src/main/java', ...safePkg.split('.'));
+          fs.mkdirSync(pkgDir, { recursive: true });
+          const startUrl = cfg.sourceType === 'url' && cfg.websiteUrl ? cfg.websiteUrl : 'file:///android_asset/index.html';
+          const secureFlag = cfg.blockScreenshots ? 'getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);' : '';
+          const javaCode = [
+            'package ' + safePkg + ';',
+            'import android.os.Bundle;',
+            'import android.view.WindowManager;',
+            'import android.webkit.*;',
+            'import androidx.appcompat.app.AppCompatActivity;',
+            'public class MainActivity extends AppCompatActivity {',
+            '    private WebView webView;',
+            '    @Override protected void onCreate(Bundle savedInstanceState) {',
+            '        super.onCreate(savedInstanceState);',
+            '        ' + secureFlag,
+            '        webView = new WebView(this);',
+            '        setContentView(webView);',
+            '        WebSettings s = webView.getSettings();',
+            '        s.setJavaScriptEnabled(true);',
+            '        s.setDomStorageEnabled(true);',
+            '        s.setAllowFileAccess(true);',
+            '        s.setAllowContentAccess(true);',
+            '        s.setMediaPlaybackRequiresUserGesture(false);',
+            '        s.setCacheMode(WebSettings.LOAD_DEFAULT);',
+            '        webView.setWebViewClient(new WebViewClient());',
+            '        webView.setWebChromeClient(new WebChromeClient());',
+            '        webView.loadUrl("' + startUrl + '");',
+            '    }',
+            '    @Override public void onBackPressed() {',
+            '        if (webView != null && webView.canGoBack()) webView.goBack();',
+            '        else super.onBackPressed();',
+            '    }',
+            '}'
+          ].join('\n');
+          fs.writeFileSync(path.join(pkgDir, 'MainActivity.java'), javaCode);
+
+          fs.writeFileSync('android_proj/settings.gradle', 'pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\nrootProject.name = "SagaModApp"\ninclude ":app"\n');
+          fs.writeFileSync('android_proj/build.gradle', 'plugins { id "com.android.application" version "8.2.2" apply false }\n');
+          fs.writeFileSync('android_proj/gradle.properties', 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n');
+          fs.writeFileSync('android_proj/app/build.gradle', [
+            'plugins { id "com.android.application" }',
+            'android {',
+            '    namespace "' + safePkg + '"',
+            '    compileSdk 34',
+            '    defaultConfig {',
+            '        applicationId "' + safePkg + '"',
+            '        minSdk 23',
+            '        targetSdk 34',
+            '        versionCode ' + verCode,
+            '        versionName "' + verName + '"',
+            '    }',
+            '    signingConfigs {',
+            '        release {',
+            '            storeFile file("release.jks")',
+            '            storePassword "sagamodpass"',
+            '            keyAlias "sagamod"',
+            '            keyPassword "sagamodpass"',
+            '        }',
+            '    }',
+            '    buildTypes {',
+            '        release {',
+            '            minifyEnabled false',
+            '            signingConfig signingConfigs.release',
+            '        }',
+            '    }',
+            '    compileOptions {',
+            '        sourceCompatibility JavaVersion.VERSION_17',
+            '        targetCompatibility JavaVersion.VERSION_17',
+            '    }',
+            '}',
+            'dependencies {',
+            '    implementation "androidx.appcompat:appcompat:1.6.1"',
+            '}'
+          ].join('\n'));
+          BUILDER_EOF
+          node builder.js
+
+          source meta.env
+          keytool -genkeypair -v -keystore android_proj/app/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias sagamod -storepass sagamodpass -keypass sagamodpass -dname "CN=SagaMOD, OU=Studio, O=SagaMOD, L=Brebes, ST=Central Java, C=ID"
+          cd android_proj
+          gradle assembleRelease bundleRelease --no-daemon
+          cd ..
+
+          mkdir -p out_release
+          cp android_proj/app/build/outputs/apk/release/app-release.apk "out_release/${APP_SLUG}-v${VER_NAME}.apk"
+          cp android_proj/app/build/outputs/bundle/release/app-release.aab "out_release/${APP_SLUG}-v${VER_NAME}.aab"
+
+      - name: Publish APK & AAB to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BUILD_ID="${{ steps.build_step.outputs.build_id }}"
+          gh release delete "apk-${BUILD_ID}" --yes || true
+          gh release create "apk-${BUILD_ID}" out_release/* --title "SagaMOD APK Build ${BUILD_ID}" --notes "Compiled by SagaMOD Cloud APK Builder"
+
+      - name: Cleanup build input zip
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "SagaMOD Builder"
+          git config user.email "builder@sagamod.local"
+          git pull --rebase || true
+          git rm -rf "${{ steps.build_step.outputs.build_dir }}" || true
+          git commit -m "chore: cleanup build ${{ steps.build_step.outputs.build_id }}" || true
+          git push || true
