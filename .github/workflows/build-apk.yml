@@ -1,4 +1,4 @@
-# SAGAMOD_CLOUD_APK_BUILDER_V6
+# SAGAMOD_CLOUD_APK_BUILDER_V7
 name: SagaMOD Cloud APK Builder
 
 on:
@@ -24,6 +24,11 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.5
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
 
       - name: Prepare & Compile APK / AAB
         id: build_step
@@ -224,7 +229,7 @@ jobs:
         run: |
           BUILD_ID="${{ steps.build_step.outputs.build_id }}"
           gh release delete "apk-${BUILD_ID}" --yes || true
-          gh release create "apk-${BUILD_ID}" out_release/* --title "SagaMOD APK Build ${BUILD_ID}" --notes "Compiled by SagaMOD Cloud APK Builder"
+          gh release create "apk-${BUILD_ID}" out_release/* --target "$(git rev-parse HEAD)" --title "SagaMOD APK Build ${BUILD_ID}" --notes "Compiled by SagaMOD Cloud APK Builder"
 
       - name: Cleanup build input zip
         if: always()
