@@ -1,4 +1,4 @@
-# SAGAMOD_CLOUD_APK_BUILDER_V3
+# SAGAMOD_CLOUD_APK_BUILDER_V6
 name: SagaMOD Cloud APK Builder
 
 on:
@@ -29,7 +29,7 @@ jobs:
         id: build_step
         run: |
           set -e
-          ZIP_PATH=$(find builds -name 'project.zip' | head -n 1)
+          ZIP_PATH=$(find builds -name 'project.zip' | sort | tail -n 1)
           if [ -z "$ZIP_PATH" ]; then
             echo "No project.zip found"
             exit 1
@@ -39,6 +39,7 @@ jobs:
           echo "build_id=$BUILD_ID" >> $GITHUB_OUTPUT
           echo "build_dir=$BUILD_DIR" >> $GITHUB_OUTPUT
 
+          rm -rf extracted android_proj out_release
           mkdir -p extracted android_proj/app/src/main/assets android_proj/app/src/main/res/values android_proj/app/src/main/res/mipmap-xxxhdpi
           unzip -q "$ZIP_PATH" -d extracted
 
@@ -83,7 +84,7 @@ jobs:
           const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'sagamod-app';
           fs.writeFileSync('meta.env', 'APP_SLUG=' + slug + '\nVER_NAME=' + verName + '\nPKG_ID=' + safePkg + '\n');
 
-          const assetsSrc = findDir('extracted', 'assets');
+          const assetsSrc = findDir('extracted', 'www') || findDir('extracted', 'assets');
           if (assetsSrc) {
             fs.cpSync(assetsSrc, 'android_proj/app/src/main/assets', { recursive: true });
           } else {
